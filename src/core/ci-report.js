@@ -1,3 +1,5 @@
+import { HeaderProbeError } from './header-probe-error.js'
+
 /** Contrat CI : seuls les champs severity structurés participent à la note. */
 export const GRADES = ['A', 'B', 'C', 'D', 'F']
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
@@ -31,8 +33,18 @@ export function evaluate(reports, config) {
     const matches = reports.filter(r => r?.scanner === scanner)
     const report = matches[0]
     if (matches.length !== 1 || report?.schema !== 1 || report.status !== 'completed' ||
+        (scanner === 'headers' && report.http_status !== 200) ||
         !Array.isArray(report.findings) || report.findings.some(f => !f || !SEVERITIES.includes(f.severity))) {
-      errors.push({ scanner, code: 'scanner_incomplet' }); continue
+      const error = { scanner, code: 'scanner_incomplet' }
+      if (scanner === 'headers' && matches.length === 1 && report.status === 'error' &&
+          Number.isInteger(report.http_status) && report.http_status >= 100 &&
+          report.http_status <= 599 && report.http_status !== 200) {
+        const probe = new HeaderProbeError(report.http_status)
+        error.code = probe.code
+        error.http_status = probe.status
+      }
+      errors.push(error)
+      continue
     }
     findings.push(...report.findings)
   }
@@ -49,8 +61,18 @@ export function evaluate(reports, config) {
 export async function runScanners(config, scanners, writeReport) {
   for (const scanner of config.scanners) {
     let report
-    try { report = scannerReport(scanner, await scanners[scanner]()) }
-    catch { report = { schema: 1, scanner, status: 'error', findings: [], error: 'scanner_incomplet' } }
+    try {
+      report = scannerReport(scanner, await scanners[scanner]())
+      // Le scanner strict ne retourne ses findings qu'après une réponse HTTPS 200.
+      if (scanner === 'headers') report.http_status = 200
+    }
+    catch (error) {
+      report = { schema: 1, scanner, status: 'error', findings: [], error: 'scanner_incomplet' }
+      if (scanner === 'headers' && error instanceof HeaderProbeError) {
+        report.error = error.code
+        report.http_status = error.status
+      }
+    }
     // Une panne d'écriture doit interrompre le runner, jamais produire un grade A.
     await writeReport(scanner, report)
   }

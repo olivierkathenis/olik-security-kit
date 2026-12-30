@@ -140,3 +140,51 @@ test('workflow : SHA du reusable validé et checkout exact, inputs jamais insér
   // Les expressions ne sont présentes que dans env/with, jamais dans un bloc shell.
   for (const block of yaml.matchAll(/        run: \|\n((?:          .*\n)+)/g)) assert.doesNotMatch(block[1], /\$\{\{/)
 })
+
+test('HTTPS final : refus, autres statuts et page 200, sans divulgation de la réponse', async t => {
+  const url = 'https://example.test/'
+  const config = options({ url, minGrade: 'F', failOnCritical: 'false' })
+  const scanners = {
+    secrets: async () => [],
+    vuln: async () => [],
+    headers: () => checkHeaders(url, { strict: true })
+  }
+  for (const status of [401, 403, 404, 500, 302, 204, 200]) {
+    const fetch = t.mock.method(globalThis, 'fetch', async target => {
+      if (target.startsWith('http:')) return { status: 301, headers: new Headers({ location: url }) }
+      return { status, headers: new Headers({ 'www-authenticate': 'marqueur-factice',
+        'set-cookie': 'session=marqueur-factice', 'x-powered-by': 'marqueur-factice' }) }
+    })
+    const reports = []
+    await runScanners(config, scanners, async (_, report) => reports.push(report))
+    const result = evaluate(reports, config)
+    const headers = reports[2]
+    assert.equal(headers.http_status, status)
+    assert.doesNotMatch(JSON.stringify({ reports, result }), /marqueur-factice/)
+    if (status === 200) {
+      assert.equal(result.complete, true)
+      assert.equal(result.grade, 'F')
+      assert.equal(result.quality_pass, true)
+      assert.ok(headers.findings.some(f => f.check.includes('HttpOnly')))
+      for (const invalid of [undefined, 401]) {
+        const incomplete = evaluate([...reports.slice(0, 2), { ...headers, http_status: invalid }], config)
+        assert.equal(incomplete.grade, null)
+        assert.equal(incomplete.quality_pass, false)
+      }
+    } else {
+      const code = [401, 403].includes(status) ? 'acces_refuse' : 'reponse_http_invalide'
+      assert.equal(headers.status, 'error')
+      assert.equal(headers.error, code)
+      assert.deepEqual(headers.findings, [])
+      assert.deepEqual(result.errors, [{ scanner: 'headers', code, http_status: status }])
+      assert.equal(result.complete, false)
+      assert.equal(result.grade, null)
+      assert.equal(result.quality_pass, false)
+      const cli = await checkHeaders(url)
+      assert.equal(cli.length, 1)
+      assert.equal(cli[0].detail, `HTTP ${status}`)
+      assert.doesNotMatch(JSON.stringify(cli), /marqueur-factice|Header manquant|Cookie/)
+    }
+    fetch.mock.restore()
+  }
+})

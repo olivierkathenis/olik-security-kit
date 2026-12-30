@@ -46,8 +46,11 @@ Scanner en erreur, rapport manquant/invalide ou lecture impossible : audit incom
 `grade: null`, `quality_pass: false`, processus en échec. Une erreur de préparation
 ou une interruption avant résumé échoue également, sans grade valide. Des findings
 peuvent fournir un audit terminé mais refusé par CRITICAL ou la note minimale.
-Le mode strict CI remonte les erreurs I/O, de métadonnées et de sondes HTTP ; les
-commandes CLI existantes conservent leur comportement. Les exclusions et la
+Le mode strict CI remonte les erreurs I/O, de métadonnées et de sondes HTTP.
+Seule une page finale HTTPS 200 permet d'évaluer les en-têtes applicatifs.
+En cas de réponse 401 ou 403, le rapport indique `acces_refuse`. Pour les autres
+statuts, il indique `reponse_http_invalide`. Le statut numérique figure dans
+`http_status` sans contenu de la réponse. Le CLI signale aussi cet échec. Les exclusions et la
 détection par patterns restent les mêmes : un grade A n'est pas un audit exhaustif.
 
 `npm test` couvre clean/CRITICAL, crash/incomplet/rapport manquant, inputs invalides,

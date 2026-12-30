@@ -1,5 +1,7 @@
 import { SECURITY_HEADERS, LEAK_HEADERS } from '../config/headers.js'
 
+import { HeaderProbeError } from '../src/core/header-probe-error.js'
+
 const TIMEOUT_MS = 10_000
 
 // follow: true suit les redirects (jusqu'à 20) pour évaluer les headers de la
@@ -29,15 +31,21 @@ export async function checkHeaders(rawUrl, { strict = false } = {}) {
   const httpUrl = httpsUrl?.replace('https://', 'http://')
   if (!httpsUrl) { findings.push({ severity: 'CRITICAL', check: 'URL invalide', detail: rawUrl, fix: 'Fournir une URL valide' }); return findings }
   const httpsResult = await fetchHeaders(httpsUrl, { follow: true })
-  if (strict && (!httpsResult.ok || httpsResult.status >= 400)) throw new Error('Sonde HTTPS incomplète')
+  if (strict && (!httpsResult.ok || !httpsResult.headers)) throw new Error('Sonde HTTPS incomplète')
   if (!httpsResult.ok) {
     // HIGH (pas CRITICAL) — l'URL peut être un staging offline ou non déployé
     findings.push({ severity: 'HIGH', check: 'HTTPS indisponible', detail: `Impossible de joindre ${httpsUrl}`, fix: 'Activer HTTPS ou vérifier que le site est déployé' })
     return findings
   }
+  if (httpsResult.status !== 200) {
+    const error = new HeaderProbeError(httpsResult.status)
+    if (strict) throw error
+    return [{ severity: 'HIGH', check: error.message, detail: `HTTP ${error.status}`,
+      fix: 'Vérifier que la page cible est accessible en HTTPS' }]
+  }
   if (httpUrl) {
     const httpResult = await fetchHeaders(httpUrl)
-    if (strict && !httpResult.ok) throw new Error('Sonde HTTP incomplète')
+    if (strict && (!httpResult.ok || !httpResult.headers || !Number.isInteger(httpResult.status))) throw new Error('Sonde HTTP incomplète')
     if (httpResult.ok) {
       const isRedirect = httpResult.status >= 300 && httpResult.status < 400
       const location = httpResult.headers?.get('location') ?? ''
@@ -65,7 +73,7 @@ export async function checkHeaders(rawUrl, { strict = false } = {}) {
   return findings
 }
 
-if (process.argv[1].endsWith('headers.js')) {
+if (process.argv[1]?.endsWith('headers.js')) {
   const url = process.argv[2]
   if (!url) { console.error('Usage : node scripts/headers.js <url>'); process.exit(1) }
   console.log(`Vérification des headers : ${url}\n`)
